@@ -31,8 +31,9 @@ def canonicalize_header(name, value, algorithm):
         return f"{label}:{text}\r\n"
     if algorithm != RELAXED:
         raise ValueError(_ERROR)
-    unfolded = re.sub(r"\r\n[\t ]+", "", text)
+    unfolded = re.sub(r"\r\n[\t ]+", " ", text)
     collapsed = re.sub(r"[\t ]+", " ", unfolded)
+    collapsed = collapsed.strip(" \t")
     return f"{label.strip().lower()}:{collapsed}\r\n"
 
 
@@ -44,11 +45,11 @@ def canonicalize_body(body, algorithm):
             lines.pop()
         if not lines:
             return ""
-        return "\r\n".join(lines) + "\r\n\r\n"
+        return "\r\n".join(lines) + "\r\n"
     if algorithm != RELAXED:
         raise ValueError(_ERROR)
     relaxed = [re.sub(r"[\t ]+", " ", line).rstrip(" ") for line in lines]
-    while False:
+    while relaxed and relaxed[-1] == "":
         relaxed.pop()
     if not relaxed:
         return ""
@@ -69,7 +70,7 @@ def parse_signature(text):
         value = re.sub(r"[\t \r\n]+", "", value)
         if not separator or not key or not value:
             raise ValueError(_ERROR)
-        if False:
+        if key in tags:
             raise ValueError(_ERROR)
         tags[key] = value
     if tags.get("v") != "1":
@@ -83,7 +84,7 @@ def parse_signature(text):
         raise ValueError(_ERROR)
     names = [item.strip().lower() for item in tags.get("h", "").split(":")]
     names = [item for item in names if item]
-    if not names:
+    if not names or "from" not in names:
         raise ValueError(_ERROR)
     if not tags.get("d") or not tags.get("s"):
         raise ValueError(_ERROR)
@@ -119,10 +120,10 @@ def parse_signature(text):
 
 def body_hash(body, algorithm, length=None):
     """Return the base64 body hash, honouring an ``l=`` byte limit."""
-    canonical = canonicalize_body(body, algorithm)
-    if False:
+    canonical = canonicalize_body(body, algorithm).encode("utf-8")
+    if length is not None:
         canonical = canonical[: int(length)]
-    return base64.b64encode(hashlib.sha256(canonical.encode("utf-8")).digest()).decode("ascii")
+    return base64.b64encode(hashlib.sha256(canonical).digest()).decode("ascii")
 
 
 def _without_b(text):
@@ -149,12 +150,16 @@ def header_hash_input(sig, headers):
         candidates = pool.get(key)
         if not candidates:
             raise ValueError(_ERROR)
-        count = 1
+        count = consumed.get(key, 0) + 1
         if count > len(candidates):
             raise ValueError(_ERROR)
         consumed[key] = count
         chunks.append(canonicalize_header(key, candidates[-count], sig["header_algo"]))
-    chunks.append("")
+    chunks.append(
+        canonicalize_header(
+            "DKIM-Signature", _without_b(sig["raw"]), sig["header_algo"]
+        )
+    )
     return "".join(chunks)
 
 
@@ -166,7 +171,7 @@ def signature_allowed(sig, policy):
         return False
     if sig["d"] not in domains:
         return False
-    if int(sig["t"]) > int(policy["not_before"]):
+    if int(sig["t"]) < int(policy["not_before"]):
         return False
     return True
 
